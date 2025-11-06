@@ -1,7 +1,5 @@
 Welcome to the VCF9-Host-Validation wiki!
 
-<img width="1536" height="1024" alt="Designer" src="https://github.com/user-attachments/assets/da8ea72c-0052-45e3-92bf-893203842ad8" />
-
 # VCF9 ESXi Readiness – Single‑page Wiki
 
 This page offers deeper, *how‑to* detail for **VCF9-ESXi-Readiness-r6i3.ps1**: setup, UI tour, rule formats, and troubleshooting in one place.
@@ -40,6 +38,9 @@ These JSON files enable Broadcom Compatibility Guide (BCG) checks. Place them ne
 | **CPU Models** | Intel Xeon 6 6747P, Intel Xeon Gold 6330, Intel Xeon Gold 6526Y, Intel Xeon Silver 4314 |
 | **NIC / HBA Devices** | 88SE9230 PCIe SATA 6Gb/s Controller, Broadcom 5720 Dual Port 1GbE LOM, Broadcom 57504 Quad Port 10/25GbE SFP28 OCP 3.0, HBA355i, ISP2812 Fibre Channel Controller, Intel E810-XXV Dual Port 10/25GbE SFP28 Adapter PCIe Low Profile, Intel E810-XXV Dual Port 10/25GbE SFP28 OCP NIC 3.0, Lewisburg SATA AHCI Controller, PERC H755 |
 | **vSAN SSDs** | 3.2TB Enterprise NVMe Mixed Use AG Drive U.2 Gen4, 3.84TB Data Center NVMe Read Intensive AG Drive E3s Gen5 |
+
+
+<img width="1536" height="1024" alt="Designer" src="https://github.com/user-attachments/assets/da8ea72c-0052-45e3-92bf-893203842ad8" />
 
 ---
 
