@@ -1,5 +1,9 @@
 Welcome to the VCF9-Host-Validation wiki!
 
+<img width="1536" height="1024" alt="Designer" src="https://github.com/user-attachments/assets/da8ea72c-0052-45e3-92bf-893203842ad8" />
+
+# VCF9 ESXi Readiness – Single‑page Wiki
+
 This page offers deeper, *how‑to* detail for **VCF9-ESXi-Readiness-r6i3.ps1**: setup, UI tour, rule formats, and troubleshooting in one place.
 
 ---
@@ -11,12 +15,11 @@ This page offers deeper, *how‑to* detail for **VCF9-ESXi-Readiness-r6i3.ps1**:
 
 ### Modules
 From the UI you can click **Install PowerCLI** / **Install ImportExcel**. If you prefer the console:
-```powershell
+
 Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force
 Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
 Install-Module VMware.PowerCLI -Scope CurrentUser -Force -AllowClobber -AcceptLicense
 Install-Module ImportExcel -Scope CurrentUser -Force   # optional
-```
 
 ### Optional reference files
 Place any of these next to the script or in your chosen run folder:
@@ -25,11 +28,25 @@ Place any of these next to the script or in your chosen run folder:
 
 ---
 
+## BCG JSON & Supported Hardware
+These JSON files enable Broadcom Compatibility Guide (BCG) checks. Place them next to the script or in your run folder:
+- `bcg_cpu.json` – CPU compatibility rules
+- `bcg_io.json` – NIC/HBA compatibility rules
+- `bcg_ssd.json` – vSAN SSD compatibility rules
+- `bcg_optic.json` – Optics inventory (optional)
+
+| Category | Supported Models |
+|---|---|
+| **CPU Models** | Intel Xeon 6 6747P, Intel Xeon Gold 6330, Intel Xeon Gold 6526Y, Intel Xeon Silver 4314 |
+| **NIC / HBA Devices** | 88SE9230 PCIe SATA 6Gb/s Controller, Broadcom 5720 Dual Port 1GbE LOM, Broadcom 57504 Quad Port 10/25GbE SFP28 OCP 3.0, HBA355i, ISP2812 Fibre Channel Controller, Intel E810-XXV Dual Port 10/25GbE SFP28 Adapter PCIe Low Profile, Intel E810-XXV Dual Port 10/25GbE SFP28 OCP NIC 3.0, Lewisburg SATA AHCI Controller, PERC H755 |
+| **vSAN SSDs** | 3.2TB Enterprise NVMe Mixed Use AG Drive U.2 Gen4, 3.84TB Data Center NVMe Read Intensive AG Drive E3s Gen5 |
+
+---
+
 ## 2) Launch & UI tour
 Start the tool:
-```powershell
-pwsh -File .\VCF9-ESXi-Readiness-r6i3.ps1
-```
+
+pwsh -File .\\VCF9-ESXi-Readiness-r6i3.ps1
 
 ### Prerequisites panel
 Shows the status of: PowerShell, PowerCLI, ImportExcel, OpenSSH client, vSAN HCL JSON.
@@ -81,17 +98,13 @@ The script compares version numbers by numeric segments (`216.0.50` vs `216.0.49
 
 #### Sample rule snippets
 **CPU**
-```json
 { "match": "Xeon Gold 6330", "esxi": ["9.0.1.0", "8.0 U3"] }
-```
+
 **IO**
-```json
 { "class": "NIC", "match": "Intel X710", "driver": {"name": "i40en", "min": "2.24.13"}, "esxi": ["8.0 U3"] }
-```
+
 **SSD**
-```json
 { "match": "Samsung PM1735", "esxi": ["9.0.0.1", "9.0.1.0"] }
-```
 
 ---
 
@@ -162,4 +175,12 @@ Add a LICENSE file (e.g., MIT) and feel free to open PRs with enhancements. When
 
 ---
 
-*Happy preflighting!* 🛫
+## Architecture
+The script flow:
+- Reads Targets CSV and optional JSON rule files
+- Connects to ESXi hosts via PowerCLI
+- Runs checks: NTP, Certificate, vSAN residue, BCG (CPU, IO, SSD)
+- Aggregates results and writes CSV/Excel and log files
+
+
+
