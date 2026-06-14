@@ -1,187 +1,426 @@
 Welcome to the VCF9-Host-Validation wiki!
 
-# VCF9 ESXi Readiness – Single‑page Wiki
+## VCF 9.1 ESX Host Validation and JSON Generator Wiki
 
-This page offers deeper, *how‑to* detail for **VCF9-ESXi-Readiness-r6i3.ps1**: setup, UI tour, rule formats, and troubleshooting in one place.
+### Current Release
 
----
+**Documented script:** VCF91-ESX-Validation-JSON-Generator-v1.1.ps1  
+**Documentation baseline:** v1.0 production behavior
 
-## 1) Environment setup
-### OS & shells
-- **Windows only** (relies on WPF/WinForms UI)
-- **PowerShell 7+** is required
+This wiki documents the current behavior for using the WPF-based automation utility to validate, remediate, report on, and generate JSON for VCF 9.1 ESX host commissioning readiness.
 
-### Modules
-From the UI you can click **Install PowerCLI** / **Install ImportExcel**. If you prefer the console:
+### Author
+Michael Molle
 
-Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force
-Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-Install-Module VMware.PowerCLI -Scope CurrentUser -Force -AllowClobber -AcceptLicense
-Install-Module ImportExcel -Scope CurrentUser -Force   # optional
+### Quick Start
 
-### Optional reference files
-Place any of these next to the script or in your chosen run folder:
-- `bcg_cpu.json`, `bcg_io.json`, `bcg_ssd.json` → enables BCG checks
-- `all.json` → offline vSAN HCL indicator for the Prereqs panel
+- Launch `VCF91-ESX-Validation-JSON-Generator-v1.0.ps1` on a Windows automation host.
+- Confirm prerequisite status.
+- Enter DNS servers, NTP servers, and Search domains.
+- Add ESX host rows or load a CSV.
+- Leave **Apply remediation** checked for first-run host preparation.
+- Click **Run Readiness**.
+- Review the Results tab, log, and Excel report.
+- Allow hosts to reboot.
+- Re-run validation if post-reboot confirmation is required.
+- Use the JSON Generator tab to connect to SDDC Manager and generate the host commission JSON.
 
----
+### Current Design Summary
 
-## BCG JSON & Supported Hardware
-These JSON files enable Broadcom Compatibility Guide (BCG) checks. Place them next to the script or in your run folder:
-- `bcg_cpu.json` – CPU compatibility rules
-- `bcg_io.json` – NIC/HBA compatibility rules
-- `bcg_ssd.json` – vSAN SSD compatibility rules
-- `bcg_optic.json` – Optics inventory (optional)
+- The script connects directly to each ESX host with PowerCLI.
+- The script uses SSH for ESX shell-level remediation and validation.
+- SSH is started for the workflow and disabled at the end.
+- A timestamped run folder is created for logs, reports, CSV files, and JSON output.
+- DNS, NTP, certificate, IPv6, vSAN, ESX version, and time drift checks are recorded in an Excel report.
+- Hostname/DNS/domain set and verify results are separated for clearer troubleshooting.
+- IPv6 is enforced disabled when remediation is enabled, and the report notes that reboot is required.
+- SDDC Manager is used only to retrieve Network Pool inventory and generate the host commission JSON.
+- The UI uses a dark theme with Validation, Results, JSON Generator, and Log sections.
 
-| Category | Supported Models |
-|---|---|
-| **CPU Models** | Intel Xeon 6 6747P, Intel Xeon Gold 6330, Intel Xeon Gold 6526Y, Intel Xeon Silver 4314 |
-| **NIC / HBA Devices** | 88SE9230 PCIe SATA 6Gb/s Controller, Broadcom 5720 Dual Port 1GbE LOM, Broadcom 57504 Quad Port 10/25GbE SFP28 OCP 3.0, HBA355i, ISP2812 Fibre Channel Controller, Intel E810-XXV Dual Port 10/25GbE SFP28 Adapter PCIe Low Profile, Intel E810-XXV Dual Port 10/25GbE SFP28 OCP NIC 3.0, Lewisburg SATA AHCI Controller, PERC H755 |
-| **vSAN SSDs** | 3.2TB Enterprise NVMe Mixed Use AG Drive U.2 Gen4, 3.84TB Data Center NVMe Read Intensive AG Drive E3s Gen5 |
+### UI Layout
 
+#### Prerequisites
 
-<img width="1536" height="1024" alt="Designer" src="https://github.com/user-attachments/assets/da8ea72c-0052-45e3-92bf-893203842ad8" />
+Shows:
 
----
+- PowerShell version.
+- VMware PowerCLI module status.
+- ImportExcel module status.
+- Posh-SSH module status.
+- Recheck button.
+- Install buttons for required modules.
 
-## 2) Launch & UI tour
-Start the tool:
+#### Desired ESX Configuration
 
-pwsh -File .\\VCF9-ESXi-Readiness-r6i3.ps1
+Fields:
 
-### Prerequisites panel
-Shows the status of: PowerShell, PowerCLI, ImportExcel, OpenSSH client, vSAN HCL JSON.
-- **Install** buttons help you get PowerCLI/ImportExcel from PSGallery.
-- **Enable Broadcom Compatibility Guide (BCG) checks** toggles use of `bcg_*.json`.
-- **Use offline vSAN HCL (all.json)** only affects the status indicator; it’s not required to run checks.
-- **Check for vSAN residue** adds the residue test to the run.
+- DNS servers.
+- Search domains.
+- NTP servers.
 
-### ESXi Targets grid
-- Manage rows or **Load/Save Targets** CSV.
-- The **Target ESXi Version** drop‑down feeds the BCG evaluation (rules list their supported versions).
-- Passwords are entered via a masked control and used only in‑memory.
+Options:
 
-### Results & Log
-- **Per‑host Results** renders every check result as `Host / Check / Status / Detail`.
-- **Log** mirrors events to a timestamped file in the run folder and supports **Open Log**.
+- Apply remediation.
+- Clean vSAN residue.
 
-### Actions
-- Choose an output folder (**Browse**, defaults to your working directory).
-- **Test Connection** validates PowerCLI auth.
-- **Run Readiness** executes all checks in parallel across targets.
-- **Cancel** stops all in‑flight jobs.
-- **Open Last Excel** opens the most recent workbook if `ImportExcel` is installed.
+#### Validation Tab
 
----
+Columns:
 
-## 3) What each check does
-### 3.1 NTP servers & startup policy
-- `Get-VMHostNtpServer` and the `ntpd` service policy (expects **on/automatic**). Missing NTP or wrong policy → **Fail**.
+- Host FQDN.
+- User Name.
+- Password.
 
-### 3.2 Server certificate
-- TCP connect to **443**, perform TLS handshake, read **CN** and **SAN**. The host is **Pass** if:
-  1) Entered host equals CN, **or**
-  2) Entered host is present in SAN, **or**
-  3) A SAN wildcard like `*.domain` covers the host’s domain.
-- This is informational; PowerCLI connectivity is configured to ignore invalid certs, but the report highlights mismatches.
+Buttons:
 
-### 3.3 vSAN residue (optional)
-- Runs `esxcli vsan storage list` and parses text for typical leftover claim/partition hints. If found → **Fail** with guidance to wipe or reclaim disks before VCF bring‑up.
+- Run Readiness.
+- Add Host.
+- Remove Selected.
+- Load CSV.
+- Save CSV.
+- Download Example CSV.
 
-### 3.4 Broadcom Compatibility Guide (optional)
-#### Rule resolution order
-- **CPU**: normalize ESXi‑reported CPU description → try `match` (substring), then **optional** `regex` on the raw string.
-- **IO**: try `match` on device model → otherwise attempt PCI **VID/DID** match. If a rule also defines `driver.name` and a `min` version, the installed VIB version must be **>= min**.
-- **SSD**: match `IsSsd=true` devices by model via `match`.
+#### Results Tab
 
-#### Version comparison
-The script compares version numbers by numeric segments (`216.0.50` vs `216.0.49`), not by plain string order.
+Displays host-level summary records from the current run.
 
-#### Sample rule snippets
-**CPU**
-{ "match": "Xeon Gold 6330", "esxi": ["9.0.1.0", "8.0 U3"] }
+#### JSON Generator Tab
 
-**IO**
-{ "class": "NIC", "match": "Intel X710", "driver": {"name": "i40en", "min": "2.24.13"}, "esxi": ["8.0 U3"] }
+Fields and controls:
 
-**SSD**
-{ "match": "Samsung PM1735", "esxi": ["9.0.0.1", "9.0.1.0"] }
+- SDDC Manager FQDN.
+- User.
+- Password.
+- Network Pool Name.
+- Storage Type.
+- Connect.
+- Generate JSON.
 
----
+#### Log
 
-## 4) Targets CSV details
-Accepted headers: `TargetHost, Username, [Password], [Port]`. Missing `Port` defaults to **443**. You can always edit passwords in the UI without saving them back to disk.
+Displays timestamped runtime messages and writes the same events to the run log file.
 
----
+### Validation CSV Requirements
 
-## 5) Output files explained
-- **PerHostRows.csv** – canonical export of all checks across all hosts
-- **VCF9-ESXi-Readiness-<timestamp>.xlsx** – Excel workbook (when ImportExcel present)
-  - `HostRows` – full dataset
-  - `Neighbors` – only CDP/LLDP rows to quickly map cabling
-- **Readiness-<timestamp>.log** – verbose log with timestamps
+Expected columns:
 
----
+```csv
+TargetHost,Username,Password
+pod01esx12.corp.example.com,root,VMware1!
+pod01esx13.corp.example.com,root,VMware1!
+```
 
-## 6) Best practices & notes
-- Treat the BCG JSON files as **environment‑specific** helpers; always validate against the official HCL/BCG for production decisions.
-- If you use FQDNs for targets, ensure forward & reverse DNS resolve correctly; this helps the certificate check.
-- Run from a **privileged** workstation that can reach hosts on TCP/443.
+#### Column Definitions
 
----
+<table>
+<tr><th>Column</th><th>Behavior</th></tr>
+<tr><td>TargetHost</td><td>ESX host FQDN. The value is normalized to lowercase for validation and certificate checks.</td></tr>
+<tr><td>Username</td><td>ESX user name. Defaults to root if blank.</td></tr>
+<tr><td>Password</td><td>ESX password used for PowerCLI and SSH connections.</td></tr>
+</table>
 
-## 7) Troubleshooting (quick reference)
-| Symptom | Likely cause | Fix |
-|---|---|---|
-| *WPF assembly load failed* | Running on non‑Windows or PS < 7 | Use **Windows** + **PowerShell 7+** |
-| *PowerCLI not found* | Module missing | Use **Install PowerCLI** or `Install-Module VMware.PowerCLI` |
-| *Excel export failed* | ImportExcel missing | Install **ImportExcel** or use CSV |
-| *Connect‑VIServer fails* | Network/creds/certs | Verify 443 access, credentials; cert mismatch is reported but doesn’t block connection |
-| *BCG = Unknown* | No matching rule | Add/update the relevant `bcg_*.json` rule |
+### Mermaid Workflow
 
----
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Admin as Admin / Operator
+    participant Host as Automation Host (PowerShell WPF)
+    participant ESX as ESX Host
+    participant DNS as DNS Servers
+    participant NTP as NTP Servers
+    participant SDDC as SDDC Manager API
+    participant Out as Run Output Folder
 
-## 8) FAQ
-**Q: Where do I put the `bcg_*.json` files?**  
-A: Either alongside the script or in the selected run/output folder—both locations are discovered at runtime.
+    Admin->>Host: Launch v40 script
+    Host->>Out: Create VCF91-Validation-Json-Run timestamped folder
+    Host->>Out: Create ValidationJson log file
+    Host->>Host: Check prerequisites and local tool certificate
+    Host-->>Admin: Display dark-theme WPF UI
 
-**Q: Can I run headless?**  
-A: This release is UI‑driven and does not expose CLI switches. You can still automate by preparing a Targets CSV and launching the script.
+    Admin->>Host: Enter DNS, NTP, and search domain desired state
+    Admin->>Host: Add hosts or load validation CSV
+    Admin->>Host: Click Run Readiness
 
-**Q: Does the tool change host configuration?**  
-A: No. It performs **read‑only** queries and service state inspections.
+    loop For each host row
+        Host->>ESX: Test HTTPS/443
+        Host->>ESX: Connect-VIServer
+        Host->>ESX: Start SSH service
+        Host->>ESX: Set hostname, lowercase FQDN, domain, DNS, search suffix
+        ESX-->>Host: Set result
+        Host->>DNS: Resolve host FQDN forward and reverse
+        DNS-->>Host: A and PTR results
+        ESX->>DNS: Query configured DNS server for host FQDN
+        DNS-->>ESX: DNS query result
+        Host->>ESX: Verify hostname, FQDN, domain, DNS list or DNS functional success
+        ESX-->>Host: Verification evidence
+        Host->>ESX: Set NTP servers if needed
+        Host->>ESX: Enable/start or restart NTP service
+        ESX->>NTP: Sync with configured peers
+        Host->>ESX: Check ntpq selected peer or reach value
+        Host->>ESX: Compare ESX UTC time to automation host UTC time
+        Host->>ESX: Check vSAN disk eligibility/residue
+        alt Clean vSAN residue selected and confirmed
+            Host->>ESX: Reset non-boot disks and remove vSAN membership
+        end
+        Host->>ESX: Read HTTPS certificate names
+        alt Certificate does not include lowercase host FQDN
+            Host->>ESX: Run /sbin/generate-certificates
+        end
+        Host->>ESX: Check ESX version
+        Host->>ESX: Enforce IPv6 disabled when remediation is enabled
+        Host->>ESX: Disable SSH
+        Host->>ESX: Send reboot request
+        ESX--xHost: Management connection may drop during reboot acknowledgement
+        Host->>Out: Append host summary and detail results
+    end
 
-**Q: What about clusters/vCenter?**  
-A: Targets are **stand‑alone ESXi** hosts. You can add multiple hosts; checks run in parallel.
+    Host->>Out: Export VCF91-ESX-Validation report workbook
+    Host-->>Admin: Show results in UI
 
----
+    opt Bulk commission JSON generation
+        Admin->>Host: Enter SDDC Manager credentials
+        Host->>SDDC: POST /v1/tokens
+        SDDC-->>Host: Token
+        Host->>SDDC: GET /v1/network-pools
+        SDDC-->>Host: Network Pool inventory
+        Host-->>Admin: Populate Network Pool dropdown
+        Admin->>Host: Select Network Pool and Storage Type
+        Admin->>Host: Click Generate JSON
+        Host->>Out: Write bulk-commission-hosts JSON file
+    end
+```
 
-## 9) Roadmap ideas
-- Optional checks: DNS/NTP reachability, syslog target, lockdown/SSH policy, TPM & Secure Boot, VCG details
-- Export to JSON
-- Signed builds
+### Readiness Logic
 
----
+#### Hostname / DNS / Domain Set
 
-## 10) License & contributions
-Add a LICENSE file (e.g., MIT) and feel free to open PRs with enhancements. When contributing BCG rules, include:
-- Device model or PCI VID/DID
-- Driver name and minimum version (if applicable)
-- Supported ESXi versions you validated
+For each ESX host, the set step applies:
 
----
+- short hostname.
+- lowercase FQDN.
+- DNS domain.
+- DNS servers.
+- DNS search suffix.
 
-## 11) Version history
-- **r6i3**: Prereqs panel restored, ESXi target picker in toolbar, CPU BCG normalization + optional regex, per‑vmnic neighbor capture with dedicated worksheet, removed temp signing files, visual fixes (checkbox foreground)
+The script uses PowerCLI first and ESX shell fallback/confirmation.
 
----
+#### Hostname / DNS / Domain Verify
 
-## Architecture
-The script flow:
-- Reads Targets CSV and optional JSON rule files
-- Connects to ESXi hosts via PowerCLI
-- Runs checks: NTP, Certificate, vSAN residue, BCG (CPU, IO, SSD)
-- Aggregates results and writes CSV/Excel and log files
+The verify step checks:
 
+- reported short hostname.
+- reported FQDN when available.
+- reported domain.
+- DNS server list when parseable.
+- DNS functional query from the ESX host.
 
+If the DNS server list is blank but the ESX host successfully resolves its FQDN through the configured DNS server, verification can pass with a detail note.
+
+#### DNS Forward / Reverse
+
+The automation host validates the ESX FQDN forward and PTR records. The PTR must match the lowercase FQDN.
+
+#### DNS Reachability
+
+The ESX host queries configured DNS servers. The check passes if at least one configured DNS server resolves the host FQDN.
+
+#### NTP Config
+
+The script compares desired and current NTP servers, applies desired NTP servers when needed, and ensures the NTP service is running.
+
+#### NTP Sync
+
+The script checks `ntpq -pn`. The sync check passes when a selected peer is present or when a peer shows valid reach. The script retries up to 10 times and restarts NTP after attempt 5 when needed.
+
+#### Time Drift
+
+The script captures:
+
+- ScriptTimeUTC.
+- HostTimeUTC.
+- HostReportedUTC.
+- DriftSeconds.
+- AbsoluteDriftSeconds.
+
+This is useful for validating NTP behavior when peer selection is slow or ambiguous.
+
+#### vSAN
+
+The script runs vSAN disk checks and treats **Eligible for use by VSAN** as a pass.
+
+If **Clean vSAN residue** is selected, the script prompts for confirmation and then resets non-boot disks.
+
+#### Certificate
+
+The certificate check requires the lowercase ESX FQDN in the certificate DNS name/SAN list.
+
+If the certificate does not match and remediation is enabled, the script runs:
+
+```bash
+/sbin/generate-certificates
+```
+
+The mandatory reboot reloads management services.
+
+#### IPv6
+
+v40 always enforces IPv6 disabled when **Apply remediation** is checked.
+
+The script gathers evidence using:
+
+```bash
+esxcli network ip get
+esxcli network ip settings global list
+esxcli network ip interface ipv6 address list
+esxcli system settings advanced list -o /Net/IPv6Enabled
+```
+
+The script applies:
+
+```bash
+esxcli network ip set --ipv6-enabled=false
+esxcli system settings advanced set -o /Net/IPv6Enabled -i 0
+```
+
+The result is reported as `Remediated` because ESXi requires a reboot before DCUI and the management stack show final disabled state.
+
+### JSON Generator Logic
+
+The JSON Generator tab connects to SDDC Manager using:
+
+```text
+POST /v1/tokens
+GET  /v1/network-pools
+```
+
+The selected Network Pool Name is written to the JSON.
+
+For **vSAN OSA**, the UI value maps to:
+
+```json
+"storageType": "VSAN"
+```
+
+### Output Directory Model
+
+Each run creates a timestamped directory under the current launch path.
+
+Example:
+
+```text
+C:\Script\VCF91-Validation-Json-Run-20260614-164624
+```
+
+Typical files:
+
+```text
+ValidationJson-20260614-164624.log
+VCF91-ESX-Validation-20260614-165220.xlsx
+validation-targets.csv
+example-validation-targets.csv
+bulk-commission-hosts-20260614-165252.json
+```
+
+### Excel Report Fields
+
+#### Hosts Worksheet
+
+<table>
+<tr><th>Field</th><th>Description</th></tr>
+<tr><td>Host</td><td>Host FQDN.</td></tr>
+<tr><td>FQDN</td><td>Lowercase FQDN used by the workflow.</td></tr>
+<tr><td>HostnameDNSDomainSet</td><td>Result of set/remediation action.</td></tr>
+<tr><td>HostnameDNSDomainVerify</td><td>Result of verification action.</td></tr>
+<tr><td>DNSForwardReverse</td><td>Forward and reverse DNS result.</td></tr>
+<tr><td>DNSReachability</td><td>ESX-to-DNS query result.</td></tr>
+<tr><td>NTPConfig</td><td>NTP server/service result.</td></tr>
+<tr><td>NTPSync</td><td>NTP sync/reach result.</td></tr>
+<tr><td>TimeDrift</td><td>Time drift check result.</td></tr>
+<tr><td>TimeDriftSeconds</td><td>Signed ESX minus automation host UTC drift.</td></tr>
+<tr><td>vSAN</td><td>vSAN readiness or cleanup result.</td></tr>
+<tr><td>Certificate</td><td>Certificate validation/remediation result.</td></tr>
+<tr><td>ESXVersion</td><td>ESX version result.</td></tr>
+<tr><td>IPv6</td><td>IPv6 enforcement result.</td></tr>
+<tr><td>Overall</td><td>Overall host readiness status.</td></tr>
+</table>
+
+#### Details Worksheet
+
+The Details worksheet contains one row per host per readiness check, including raw evidence and command output where useful.
+
+### Result Values
+
+<table>
+<tr><th>Value</th><th>Meaning</th></tr>
+<tr><td>Pass</td><td>Desired state is already present or validation succeeded.</td></tr>
+<tr><td>Remediated</td><td>Desired state was applied or requested successfully.</td></tr>
+<tr><td>N/A</td><td>Action was not required or remediation was disabled.</td></tr>
+<tr><td>Fail</td><td>Action or validation failed. Review the Details worksheet and log.</td></tr>
+</table>
+
+### Rerun Behavior
+
+The tool is safe to rerun after hosts reboot. Rerun behavior is useful for:
+
+- confirming IPv6 disabled state after reboot.
+- confirming regenerated certificate is loaded by host management services.
+- confirming NTP peer state after time has stabilized.
+- confirming DNS and hostname settings after management restart.
+
+### Troubleshooting
+
+#### IPv6 reports Remediated
+
+This means the script requested/enforced IPv6 disabled. Reboot is required before the DCUI final state changes.
+
+#### Reboot logs a warning
+
+A direct ESX reboot can drop management before PowerCLI receives a clean response. This is expected and does not necessarily mean the reboot failed.
+
+#### DNS list is blank but DNS verify passes
+
+The script could not parse DNS server list output from ESX, but DNS functional query succeeded. This is accepted and noted in the detail row.
+
+#### Certificate Generation is Remediated
+
+The host certificate did not initially contain the lowercase FQDN. The script ran `/sbin/generate-certificates`. Reboot reloads management services.
+
+#### NTP Sync fails
+
+Check firewall/connectivity from ESX to NTP servers, DNS resolution of NTP names, and the NTP Sync detail row. The detail row includes `ntpq -pn` output.
+
+#### PowerCLI DNS set warning appears
+
+The script falls back to ESX shell remediation and verification when PowerCLI network calls fail or time out.
+
+#### vSAN cleanup must be handled carefully
+
+The cleanup option is destructive for non-boot disks. Only use it when the disk reset is intended.
+
+### Release Notes — v40 Documentation Baseline
+
+- Restored production dark UI styling.
+- Added separate hostname/DNS/domain set and verify fields.
+- Added DNS functional fallback for blank ESX DNS list parsing.
+- Added SSH retry wrapper for ESX shell commands.
+- Added time drift reporting.
+- Refined NTP sync pass logic to include selected peer or reachable peer.
+- Enforced lowercase FQDN certificate validation.
+- Added certificate regeneration workflow.
+- Enforced IPv6 disabled when remediation is enabled.
+- Marked IPv6 disable as Remediated / reboot required.
+- Preserved final SSH disable and reboot behavior.
+- Preserved SDDC Manager-only Network Pool inventory and JSON generation.
+
+### Security Notes
+
+- Host passwords are used for the session and should be protected.
+- Saved validation CSV files can contain passwords; store them securely.
+- Generated bulk commission JSON contains host passwords and must be protected.
+- Logs and reports may contain infrastructure names, IP addresses, certificate subject/SAN information, and DNS/NTP details.
+
+### Disclaimer
+
+Validate this workflow in a controlled environment before using it in production. Confirm host selection, destructive cleanup options, and reboot timing before running readiness remediation.
 
