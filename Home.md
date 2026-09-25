@@ -1,486 +1,137 @@
-# VCF 9.1 ESX Host Validation and JSON Generator Wiki
+# VCF 9.1 ESXi Host Validation and JSON Generator | Wiki
 
-# VCF 9.1 ESXi Readiness and JSON Generator Wiki
+**Wiki version:** v2.0  
+**Script version:** v2.0  
+**Platform:** Windows desktop, PowerShell 7 or later, WPF  
+**Modules:** VCF.PowerCLI, ImportExcel, Posh-SSH  
+**Concurrency:** 3 to 5 isolated host workers; selecting 3 does not require three target hosts.
 
-## Overview
+This wiki page is a publish-ready replacement aligned to the v2.0 README and script. The existing live wiki was not available in this workspace, so this file has not been published to it.
 
-`VCF91-ESX-Validation-JSON-Generator-v1.7-Enhanced-IPv6-Diagnostics.ps1` prepares standalone ESXi hosts for VCF 9.1 commissioning. The PowerShell 7 WPF utility combines readiness validation, optional remediation, evidence collection, Excel reporting, bulk commission JSON generation, and ZIP diagnostic bundling.
+This utility checks ESXi host readiness for VCF 9.1 commissioning, optionally remediates supported configuration, produces host and executive reports, and separately generates bulk host-commission JSON. Validation-only is the default. The JSON Generator is a separate UI action; running readiness does **not** automatically generate commission JSON.
 
-Version 1.7 strengthens IPv6 handling by requiring persistent-state verification instead of assuming an issued command succeeded. The workflow now records method-level results and per-host JSON evidence that can be included in customer log bundles.
+## Workflow
 
-## Solution architecture
-
-```mermaid
-flowchart LR
-    classDef user fill:#EEF3FF,stroke:#163F8C,stroke-width:2px,color:#102B5B
-    classDef app fill:#E7F7F8,stroke:#087C89,stroke-width:2px,color:#064C52
-    classDef worker fill:#F3ECFA,stroke:#71358F,stroke-width:2px,color:#4A1F60
-    classDef esxi fill:#FFF7DD,stroke:#9B7200,stroke-width:2px,color:#5C4300
-    classDef output fill:#FFF0E2,stroke:#D96500,stroke-width:2px,color:#8A3A00
-    classDef safe fill:#E9F7EA,stroke:#237A2D,stroke-width:2px,color:#15511C
-
-    A[Administrator]:::user -->|Launches PowerShell 7 STA utility| B[WPF Controller]:::app
-    C[Manual host rows or target CSV]:::user -->|Hosts and desired configuration| B
-    B -->|Creates 3 to 5 isolated processes| D[Parallel Host Workers]:::worker
-    D <-->|PowerCLI HTTPS 443| E[ESXi Hosts]:::esxi
-    D <-->|Posh-SSH TCP 22| E
-    D -->|Summary and detailed evidence| F[Shared Run Log]:::output
-    D -->|IPv6 and exception evidence| G[Debug Artifacts]:::output
-    B --> H[Excel Readiness Report]:::output
-    B --> I[VCF Commission JSON]:::output
-    F --> J[Diagnostic ZIP Bundle]:::output
-    G --> J
-    H --> J
-    I --> J
-    E -->|SSH disabled and reboot requested| K[Post-Reboot Validation]:::safe
-```
-
-## Detailed wire workflow
+The Mermaid diagram describes the actual host-worker branches. Report export follows readiness processing; JSON generation is independent and requires a separate button click.
 
 ```mermaid
-sequenceDiagram
-    autonumber
-    actor Administrator
-    participant Controller as WPF Controller
-    participant Worker as Per-Host Worker
-    participant PowerCLI as ESXi PowerCLI API
-    participant SSH as ESXi Shell
-    participant Evidence as Log and JSON Evidence
-    participant Output as Report and ZIP Bundle
-
-    Administrator->>Controller: Load or enter ESXi targets
-    Administrator->>Controller: Enter DNS, search domain, and NTP values
-    Administrator->>Controller: Select parallel count and remediation options
-    Controller->>Controller: Validate required fields and modules
-
-    loop Each target within the 3 to 5 worker throttle
-        Controller->>Worker: Start isolated PowerShell 7 process
-        Worker->>PowerCLI: Connect to host on HTTPS 443
-        Worker->>PowerCLI: Discover VMHost and management interface
-        Worker->>PowerCLI: Start SSH when required
-
-        Worker->>SSH: Set hostname, FQDN, domain, and DNS
-        Worker->>SSH: Verify host identity and DNS state
-        Worker->>SSH: Test DNS queries from ESXi
-        Worker->>PowerCLI: Configure NTP servers and service
-        Worker->>SSH: Verify NTP peer selection and time drift
-        Worker->>PowerCLI: Inspect vSAN ownership and disk state
-
-        alt Certificate does not match lowercase FQDN
-            Worker->>SSH: Run generate-certificates
-            Worker->>Evidence: Record reboot-required certificate remediation
-        else Certificate already matches
-            Worker->>Evidence: Record certificate pass
-        end
-
-        Worker->>SSH: Capture IPv6 persistent state before change
-        alt Apply remediation enabled
-            Worker->>PowerCLI: Set Net.IPv6Enabled to 0
-            Worker->>SSH: Run both ESXCLI IPv6 disable paths
-            SSH-->>Worker: Return individual command output and return codes
-            Worker->>SSH: Re-query persistent IPv6 state
-            alt Persistent disabled state verified
-                Worker->>Evidence: Write Remediated result and IPv6 JSON artifact
-            else Persistent disabled state not verified
-                Worker->>Evidence: Write Fail result and diagnostic JSON artifact
-            end
-        else Apply remediation disabled
-            Worker->>Evidence: Report current IPv6 validation state
-        end
-
-        opt Clean vSAN residue selected
-            Worker->>PowerCLI: Protect mounted and system devices
-            Worker->>PowerCLI: Remove safe residual ownership
-            Worker->>PowerCLI: Clear safe disk partition tables
-            Worker->>PowerCLI: Rescan and verify storage
-        end
-
-        Worker->>PowerCLI: Disable SSH service and policy
-        Worker->>PowerCLI: Request host reboot
-        Worker-->>Controller: Return summary and detail rows
-    end
-
-    Controller->>Output: Export Hosts and Details worksheets
-    opt Commission JSON requested
-        Controller->>Output: Export bulk commission host JSON
-    end
-    Controller->>Output: Compress run directory into diagnostic ZIP
-    Output-->>Administrator: Readiness report and evidence bundle
-    Administrator->>Controller: Re-run after reboot for final-state verification
+flowchart TD
+    A[Add hosts or load CSV; enter DNS, search domain, NTP, credentials] --> B[Select External or vSAN storage intent; set max time drift]
+    B --> C[Validate inputs; review target hosts and operational impact]
+    C --> D{Apply remediation selected?}
+    D -- No: default --> V[One validation-only host pass]
+    V --> R[Collect host results]
+    D -- Yes --> P{Connect and zero powered-on VMs?}
+    P -- No --> F[Record preflight failure; no remediation or reboot]
+    F --> R
+    P -- Yes --> M[One remediation and pre-reboot assessment]
+    M --> Q{Any remediation recorded or attempted?}
+    Q -- No --> N[Reboot not required; use pre-reboot assessment as final result]
+    N --> R
+    Q -- Yes --> X{Second powered-on-VM check and boot time available?}
+    X -- No --> E[Record reboot failure; no post-reboot pass]
+    E --> R
+    X -- Yes --> Y[Issue at most one reboot request; wait up to 600 seconds]
+    Y --> Z{Later boot time verified?}
+    Z -- No --> E
+    Z -- Yes --> W[One fresh validation-only post-reboot pass]
+    W --> R
+    R --> O[Export Excel or CSV fallback and executive HTML; retain logs and artifacts in run folder]
+    O --> S[Stop host workflow; no automatic retry]
+    J[Separate JSON Generator action] --> K[Validate inputs, network pool, storage type and credentials]
+    K --> L[Write bulk commission JSON with plaintext host passwords]
 ```
 
-## Major components
+**Interpretation:** A pre-reboot check may fail after a configuration change was attempted; that failure alone does not cancel an already authorized reboot. The workflow records whether a change was attempted; it does not prove that every attempted change succeeded. A reboot is never requested if the initial powered-on-VM preflight fails. The tool does not put a host into maintenance mode, evacuate VMs, or take a host out of maintenance mode. The reboot command uses `-Force` to permit a standalone host reboot without a maintenance-mode requirement. Standalone commissioning hosts do not need to be in maintenance mode for this script's preflight. Reboot verification requires a later boot time, not merely restored network connectivity. A lost API acknowledgement does not cause a second reboot request.
 
-### WPF controller
+## Prerequisites and launch
 
-The controller provides:
+- Run on **Windows** with an interactive desktop and **PowerShell 7+** in STA mode. The launcher can relaunch in PowerShell 7 STA mode and attempts to create, trust, and use a CurrentUser self-signed code-signing certificate. The supplied v2.0 script copy has no inherited Authenticode signature because its contents changed; review the trust behavior and sign the release using your approved process before deployment.
+- Install **VCF.PowerCLI**, **ImportExcel**, and **Posh-SSH**. The UI includes a separate installation button for each module.
+- Provide administrative credentials for each target ESXi host, management HTTPS/TCP 443 and SSH/TCP 22 connectivity, and functioning DNS and NTP paths for the checks. The tool may start SSH temporarily; it preserves an already-running SSH service and verifies that SSH is stopped if the tool started it.
+- For remediation, obtain approved change scope and review effects of DNS/NTP/certificate/IPv6 changes and possible concurrent reboots. The UI offers 3, 4, or 5 parallel workers. For serialized changes, launch one target host at a time.
+- Network-pool inventory lookup additionally needs SDDC Manager access and credentials. A network-pool name can instead be entered in the editable field.
 
-- Prerequisite status.
-- Desired ESXi configuration fields.
-- Host target grid.
-- Parallel worker selection.
-- Remediation and vSAN cleanup controls.
-- Live shared-log display.
-- Results grid.
-- SDDC Manager Network Pool and commission JSON generation.
-
-### Parallel worker model
-
-Each target host executes in a separate hidden PowerShell 7 process. The controller enforces a throttle of 3, 4, or 5 active workers. Worker input and output are exchanged through CLIXML files in the timestamped run directory.
-
-This design isolates host processing and allows long-running DNS, NTP, SSH, and storage operations to proceed concurrently.
-
-### Shared logging and artifacts
-
-Workers write timestamped entries to a shared log. The WPF controller tails the log and appends new entries to the UI.
-
-Version 1.7 adds structured JSON artifacts for:
-
-- IPv6 before and after state.
-- PowerCLI IPv6 remediation result.
-- ESXCLI command return codes.
-- Raw command output.
-- Persistent-state verification.
-- Exceptions and PowerShell context.
-
-## Prerequisites
-
-### Software
-
-- Windows interactive session capable of running WPF.
-- PowerShell 7 or later.
-- `VCF.PowerCLI`.
-- `ImportExcel`.
-- `Posh-SSH`.
-
-### Connectivity
-
-- TCP 443 from the automation host to each ESXi host.
-- TCP 22 while SSH validation and remediation are active.
-- DNS access from each ESXi host to the desired DNS servers.
-- NTP access from each ESXi host to the desired NTP servers.
-- TCP 443 to SDDC Manager when Network Pool inventory is loaded.
-
-### Permissions
-
-The supplied ESXi account must be able to:
-
-- Connect through the vSphere API.
-- Start and stop SSH.
-- Modify host networking and advanced settings.
-- Configure NTP.
-- Regenerate certificates.
-- Query and, when explicitly selected, modify storage state.
-- Reboot the host.
-
-## Installation and launch
-
-1. Place the script in a controlled working directory.
-2. Open PowerShell 7.
-3. Run:
+Use the accompanying `VCF91-ESX-Validation-JSON-Generator-v2.0.ps1` file. Do not rename the older `.ps1.txt` source and assume its signature remains valid after editing. Example:
 
 ```powershell
-Set-Location C:\Script
-
-pwsh -NoProfile -ExecutionPolicy Bypass -File `
-    .\VCF91-ESX-Validation-JSON-Generator-v1.7-Enhanced-IPv6-Diagnostics.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -STA -File ".\VCF91-ESX-Validation-JSON-Generator-v2.0.ps1"
 ```
 
-4. Use the prerequisite controls if required modules are missing.
-5. Enter desired DNS, search-domain, and NTP values.
-6. Add hosts manually or load a target CSV.
-7. Select the parallel worker count.
-8. Leave `Apply remediation` selected for initial preparation.
-9. Leave `Clean vSAN residue` cleared unless destructive cleanup is explicitly required.
-10. Select **Run Readiness**.
+The script creates a timestamped run directory beneath the current working directory. This documentation review did not run the WPF UI or perform host-level integration tests.
 
-## Target CSV schema
+## Configure hosts and credentials
+
+Use **Add Host** or **Load Hosts**. Supply DNS servers, a primary search domain, NTP servers, and an explicit **Storage intent** of `External` or `vSAN`. Enter a maximum time drift in seconds; the UI defaults to **5**, and input validation accepts a number greater than 0 and no greater than **300**. Host FQDNs are normalized to lowercase, must match `<host>.<primary search domain>`, and must be unique. Blank usernames default to `root`.
+
+Enter a password per host, or select **Use one password for all hosts** and enter it in the dedicated shared-password box. Shared mode shades and disables individual host password cells; the worker credential snapshot is checked before a run. A missing target password blocks both readiness and JSON generation. The UI displays blank individual password cells until a password is entered.
+
+**Save Hosts** writes `validation-targets.csv` in the run folder with the password column **blank**, even if a password was entered. Re-enter passwords after loading that CSV. **Save Example Hosts** creates a password-free template. A loaded CSV can contain a `Password` field; treat any legacy or manually populated CSV with real passwords as sensitive. In shared-password mode, the dedicated shared-password box must be re-entered after loading. Current export fields are:
 
 ```csv
-TargetHost,Username,Password,DnsServers,SearchDomains,NtpServers
-pod01esx12.corp.example.com,root,ExamplePassword,192.0.2.10;192.0.2.11,corp.example.com,time1.example.com;time2.example.com
+TargetHost,Username,Password,DnsServers,SearchDomains,NtpServers,StorageIntent,MaxDriftSeconds,SharedPasswordMode
+esx01.corp.example.com,root,,192.0.2.10;192.0.2.11,corp.example.com,time1.example.com;time2.example.com,External,5,False
 ```
 
-Only valid host rows are processed. Blank host values are ignored. Blank usernames default to `root`.
+## Run modes and safety
 
-## Validation detail
+### Validation only (default)
 
-### Hostname, FQDN, DNS, and domain
+Leave **Apply remediation** unchecked. The tool performs one host pass, collects evidence, and does not request host remediation, vSAN disk cleanup, or a reboot. Temporary SSH startup and restoration may still occur for host-side checks. The report records `RebootStatus` and `PostRebootStatus` as `N/A`.
 
-The script sets the short hostname, lowercase FQDN, primary domain, DNS servers, and search suffix. PowerCLI is attempted first, with ESXi shell commands used for fallback and confirmation.
+### Apply remediation
 
-The verification stage records:
+Check **Apply remediation**, review the exact host list and risk text, acknowledge the impact, and select **Start run**. The script requires **zero powered-on VMs** before it begins host changes and checks again immediately before a reboot. Maintenance mode is **not** a preflight requirement. The tool does not evacuate VMs or manage maintenance mode.
 
-- Current and desired short hostname.
-- Current and desired FQDN.
-- Current and desired DNS servers.
-- Current and desired domain.
-- DNS list comparison result.
-- Functional DNS query result.
+For each eligible host, the tool performs one remediation/pre-reboot assessment. If no remediation was recorded **and** no mutation was attempted, it reports `RebootStatus: Not required` and uses that assessment as the final result. If a mutation was attempted or recorded, it requests **at most one** reboot using `Restart-VMHost -Force`, waits up to **600 seconds (10 minutes)** for a boot time later than the pre-reboot value, then runs **exactly one** fresh validation-only pass if reboot verification succeeds. It never automatically retries remediation or reboot. A reboot timeout or failed reboot preflight prevents post-reboot validation and is reported as failure.
 
-### DNS forward and reverse validation
+**Clean vSAN residue is disabled.** The checkbox is disabled and worker input requesting cleanup is rejected. No automatic disk wiping or vSAN partition removal is part of this release. Investigate storage residue with a separately approved procedure.
 
-The automation host resolves the ESXi FQDN to one or more A records and attempts PTR resolution for each returned address. At least one PTR must match the lowercase FQDN.
+**Stop Queuing New Hosts** skips targets that have not started; it does **not** cancel active workers, already-authorized changes, or reboot requests. The application blocks closing while a run is active and waits for active workers before reporting.
 
-The ESXi host independently queries the desired DNS servers. At least one successful query is required.
+## Checks and interpretation
 
-### NTP configuration and synchronization
+- **Identity and DNS:** hostname, FQDN, domain, configured DNS list, workstation forward A and reverse PTR lookups against each specified DNS server, and functional host-side DNS queries. DNS source-interface binding is **not guaranteed** by the diagnostic output.
+- **NTP and clock:** configured NTP servers and service, host-side NTP-name resolution, observed peer replies and selected-peer synchronization, plus UTC drift against the configured threshold. The synchronization loop samples up to **20 times** at approximately **10-second** intervals. A UDP port probe is not treated as proof of an NTP reply; a conditional NTP service restart can occur in remediation mode.
+- **Certificate:** checks whether the presented certificate has the expected lowercase host FQDN name. **Chain trust and certificate-expiration validation are not performed.** Remediation can run certificate generation when the name check fails; final state is assessed after a verified reboot.
+- **IPv6:** checks the ESX global network IPv6 state, with an optional advanced-setting cross-check when available. Missing or contradictory evidence fails closed. A disable request in remediation mode requires reboot and subsequent validation to establish the final state.
+- **Storage intent and vSAN:** checks disk/ownership evidence even for external-storage hosts. `External` returns `N/A` only when the required evidence is available and no vSAN ownership or identifiable residue is found; missing evidence or ownership fails. `vSAN` requires at least one eligible raw disk and no detected ownership/residue. Partitioned disks are **not** automatically classified as vSAN residue on external-storage hosts.
+- **Version and SSH:** requires installed ESX **9.1.0 or later** and records SSH cleanup/restoration status. An unverified SSH cleanup can fail the host result.
 
-The script:
+Check details can show **Pass**, **Fail**, **Remediated**, **N/A**, **Pending**, or **Not run**; the host summary can also show **Skipped** for a target that was never started. `N/A` for external-storage disk eligibility is not a failed vSAN test. A `Pending` NTP result is not an overall Pass. When preflight or connection fails, checks that never started are marked `Not run` rather than implying they passed.
 
-- Compares desired and configured NTP servers.
-- Replaces the configured list when required.
-- Enables NTP.
-- Sets the service policy to start automatically.
-- Retries synchronization checks up to 10 times.
-- Restarts NTP when synchronization has not occurred by attempt 5.
-- Records host UTC time and time drift.
+## Reports, artifacts, and security
 
-### Certificate validation
+Each launch creates `VCF91-Validation-Json-Run-YYYYMMDD-HHMMSS` under the current working directory. The run directory is the **log bundle**; **no diagnostic ZIP is created**. It contains the timestamped run log, `Debug-Artifacts` JSON evidence, worker stdout/stderr and result files where applicable, the readiness workbook or CSV fallback, generated bulk-commission JSON if requested, and a `Reports` subfolder for the executive HTML report.
 
-Certificate names are compared to the required lowercase FQDN. When remediation is enabled and no match is found, the host runs:
+The workbook contains `Hosts` and, when detail rows exist, `Details` worksheets. If Excel export fails or ImportExcel is unavailable, the script writes host and detail CSV reports instead. The executive HTML report contains final host-outcome and validation-result charts, a host summary, and individual host details; N/A and not-run checks are separated from applicable pass counts. When a readiness report is written, the script attempts to open the HTML report automatically. **Open Run Folder** opens the run directory in Explorer without requiring an Excel file association.
 
-```text
-/sbin/generate-certificates
-```
+In remediation mode, details distinguish `Pre-reboot / ...`, `Reboot verification`, and, only after a verified reboot, `Post-reboot / ...`. The final host result is the post-reboot assessment if one runs; if no change was attempted, the initial assessment is final. A failed or unverified reboot does not trigger another pass.
 
-The host reboot reloads the regenerated certificate.
+Worker input uses a Windows user-scoped protected password representation and the input file is normally removed after collection; this does **not** make the entire run directory secret-free. **Bulk commission JSON contains host passwords in plaintext.** Protect JSON, any password-bearing imported CSV, logs, diagnostics, worker output, and the run directory according to your access-control and retention policies. Review artifacts before attaching them to tickets.
 
-### IPv6 state machine
+## Generate commission JSON (separate action)
 
-```mermaid
-stateDiagram-v2
-    [*] --> CollectBeforeState
-    CollectBeforeState --> ValidationOnly: Remediation disabled
-    CollectBeforeState --> PowerCLISet: Remediation enabled
-    PowerCLISet --> ESXCLINetworkSet
-    ESXCLINetworkSet --> ESXCLIAdvancedSet
-    ESXCLIAdvancedSet --> CollectAfterState
-    CollectAfterState --> Remediated: Persistent value equals 0 or false
-    CollectAfterState --> Failed: Persistent disabled state not verified
-    ValidationOnly --> Passed: IPv6 persistent state disabled
-    ValidationOnly --> Failed: IPv6 persistent state enabled
-    Remediated --> RebootRequired
-    RebootRequired --> PostRebootRerun
-    Passed --> [*]
-    Failed --> DiagnosticReview
-    DiagnosticReview --> [*]
-    PostRebootRerun --> [*]
-```
-
-#### Why v1.7 changed
-
-Earlier behavior issued both ESXCLI commands with shell success suppression and then returned `Remediated`. A command could therefore fail while the workflow continued. Version 1.7 captures individual return codes and requires persistent-state verification before declaring remediation successful.
-
-#### IPv6 artifact interpretation
-
-Review these fields in the host artifact:
-
-- `Before.IntValue`
-- `Before.GlobalValue`
-- `PowerCLI.Success`
-- `PowerCLI.Message`
-- `ESXCLI.NetworkIpSetRC`
-- `ESXCLI.AdvancedSetRC`
-- `ESXCLI.Output`
-- `After.IntValue`
-- `After.GlobalValue`
-- `After.VerifiedDisabled`
-- `RebootRequired`
-
-A successful persistent change normally shows `After.IntValue` as `0` or `After.GlobalValue` as `false`.
-
-### vSAN readiness
-
-With cleanup disabled, the script runs `vdq` and queries the ESXCLI vSAN storage inventory. Validation fails when meaningful ownership is present or no eligible raw data disk is detected.
-
-Expected ESXi boot and system-disk ineligibility is not considered a failure.
-
-### Guarded cleanup
-
-Guarded cleanup protects mounted VMFS extents, active core-dump devices, ESXi system devices, and non-local disks. Remaining candidate disks can have residual vSAN ownership removed and partition tables cleared.
-
-> **Warning:** This is a destructive workflow. Validate every target host and disk outside the script before enabling cleanup.
-
-## Results and reports
-
-### Hosts worksheet
-
-Provides a per-host summary for:
-
-- Hostname, DNS, and domain set operation.
-- Hostname, DNS, and domain verification.
-- Forward and reverse DNS.
-- DNS reachability.
-- NTP configuration.
-- NTP synchronization.
-- Time drift.
-- vSAN readiness.
-- Certificate.
-- ESXi version.
-- IPv6.
-- Overall result.
-
-### Details worksheet
-
-Contains one row per host and validation check, including the status and supporting detail.
-
-### Status model
-
-- `Pass`: Current state satisfies the requirement.
-- `Remediated`: Persistent configuration was changed and verified.
-- `N/A`: The operation was not required or remediation was disabled.
-- `Fail`: Validation or remediation did not meet the required state.
-
-## Output directory
-
-```text
-VCF91-Validation-Json-Run-YYYYMMDD-HHMMSS\
-├── ValidationJson-YYYYMMDD-HHMMSS.log
-├── VCF91-ESX-Validation-YYYYMMDD-HHMMSS.xlsx
-├── validation-targets.csv
-├── example-validation-targets.csv
-├── bulk-commission-hosts-YYYYMMDD-HHMMSS.json
-└── Debug-Artifacts\
-    ├── ####-timestamp-IPV6-host-remediation.json
-    └── ####-timestamp-EXCEPTION-context.json
-```
-
-The run folder is compressed into a sibling ZIP file after readiness processing.
-
-## Commission JSON workflow
-
-```mermaid
-flowchart LR
-    classDef form fill:#EEF3FF,stroke:#163F8C,stroke-width:2px,color:#102B5B
-    classDef api fill:#E8F7F8,stroke:#087C89,stroke-width:2px,color:#064C52
-    classDef validate fill:#F4ECFA,stroke:#71358F,stroke-width:2px,color:#4A1F60
-    classDef output fill:#FFF0E2,stroke:#D96500,stroke-width:2px,color:#8A3A00
-
-    A[Enter SDDC Manager<br/>FQDN and credentials]:::form --> B[Request access token]:::api
-    B --> C[Retrieve Network Pools]:::api
-    C --> D[Select Network Pool<br/>and storage type]:::validate
-    D --> E[Combine selected settings<br/>with target host rows]:::validate
-    E --> F[Generate bulk commission JSON]:::output
-    F --> G[Protect file because<br/>passwords are plaintext]:::output
-```
-
-## Diagnostic collection workflow
-
-```mermaid
-flowchart TB
-    classDef source fill:#EAF2FF,stroke:#1456B8,stroke-width:2px,color:#0B2C63
-    classDef evidence fill:#F4ECFA,stroke:#71358F,stroke-width:2px,color:#4A1F60
-    classDef bundle fill:#FFF0E2,stroke:#D96500,stroke-width:2px,color:#8A3A00
-    classDef review fill:#EAF7EA,stroke:#237A2D,stroke-width:2px,color:#15511C
-
-    A[Parallel host workers]:::source --> B[Timestamped shared log]:::evidence
-    A --> C[Per-host IPv6 JSON]:::evidence
-    A --> D[Exception JSON]:::evidence
-    E[Controller]:::source --> F[Excel readiness report]:::evidence
-    E --> G[Commission JSON]:::evidence
-    B --> H[Run directory]:::bundle
-    C --> H
-    D --> H
-    F --> H
-    G --> H
-    H --> I[Diagnostic ZIP bundle]:::bundle
-    I --> J[Customer or engineering review]:::review
-```
+On the **JSON Generator** tab, optionally connect to SDDC Manager to load network-pool names, or type a network-pool name. Select a JSON storage type explicitly: `vSAN OSA`, `vSAN Remote`, `vSAN ESA`, `vSAN Max`, `NFS`, `VMFS on FC`, or `vVol`. The selected JSON type must agree with the `vSAN` or `External` host storage intent. Complete host credentials and required desired-configuration fields, then click **Generate JSON**. The tool writes `bulk-commission-hosts-YYYYMMDD-HHMMSS.json` into the run folder and attempts to open it in Notepad. This action is independent of whether readiness was run or passed; review readiness results before using the file for commissioning.
 
 ## Troubleshooting
 
-### Only some hosts disable IPv6
+- **Run rejected before workers start:** check required DNS/search-domain/NTP fields, unique FQDNs matching the primary domain, explicit storage intent, valid drift threshold, and complete per-host or shared credentials. Review the run-review acknowledgment.
+- **Host was not remediated:** inspect `Connect/Run` and `Pre-reboot / ...` details. A failed connection or powered-on-VM preflight blocks host changes and reboot; maintenance mode alone does not block a standalone host.
+- **No reboot in remediation mode:** `RebootStatus: Not required` means no remediation was recorded or attempted. A failed preflight instead reports no reboot and a failed host result.
+- **Reboot requested but not verified:** inspect boot times, management reachability, reboot detail, run log, and worker stderr. The script does not send a second request after lost acknowledgement or timeout. Verify host state independently before manual action.
+- **Host returned but overall Fail:** inspect `Post-reboot / ...` rows, including NTP, IPv6, certificate name, storage classification, and SSH cleanup. A new remediation attempt requires a separately reviewed run.
+- **External-storage host shows vSAN Fail:** inspect `vdq`, vSAN ownership entries, and ESA storage-pool query evidence. The script does not turn unavailable evidence into `N/A` and does not automatically clean disks.
+- **No Excel report:** check for the host/detail CSV fallback and executive HTML under `Reports`; inspect the run log for export errors.
+- **UI appears idle or workers fail:** inspect the run log and `worker-*-stderr.log`; failed workers should be represented in the collected results when possible.
 
-1. Open each affected host's IPv6 JSON artifact.
-2. Compare the PowerCLI result across successful and failed hosts.
-3. Compare both ESXCLI return codes.
-4. Compare the `After` persistent-state fields.
-5. Confirm the host received and completed the reboot request.
-6. Re-run readiness after reboot.
-7. Provide the ZIP bundle when escalation is required.
+## v2.0 wiki and release baseline
 
-### IPv6 reports `Fail`
+This wiki page describes the accompanying v2.0 script: shared-password UI; explicit storage intent and configurable time drift; standalone-host powered-on-VM preflight without maintenance-mode gating; conditional single reboot with a 600-second boot-time check; disabled vSAN cleanup; password-free saved CSV; Excel/CSV and executive HTML reporting; run-folder bundle without ZIP; and independent bulk commission JSON generation. All active script version labels are v2.0; the prior embedded signature was removed from the modified copy and must not be treated as valid.
 
-A `Fail` result is deliberate when the persistent disabled state cannot be verified. Review command output and return codes rather than manually assuming the command was accepted.
+**Operational note:** This tool is not a change-approval or host-commissioning approval system. Test with one host first, review network and storage impact, and confirm final host state before returning a host to service.
 
-### Certificate reports `Remediated`
+## Broadcom command reference
 
-Certificate generation completed, but the new certificate requires the reboot to become active. Re-run readiness after reboot.
-
-### NTP synchronization fails
-
-- Confirm routing and firewall access to the NTP servers.
-- Review peer-selection output in the Details worksheet.
-- Confirm that the host time is close enough for synchronization.
-- Review the shared log for retries and the service restart at attempt 5.
-
-### vSAN reports no eligible disk
-
-- Confirm expected data disks are visible and local.
-- Confirm the disks are not partitioned or claimed.
-- Review `vdq` output in the Details worksheet.
-- Do not select cleanup until disk identity and data disposition are independently confirmed.
-
-### Worker returned no result
-
-Review:
-
-- Main log.
-- Exception artifacts.
-- Worker CLIXML handling.
-- Available disk space in the output location.
-- Endpoint protection events that might block hidden worker processes or temporary files.
-
-## Security considerations
-
-- Passwords are held in memory while the application is open.
-- Saved target CSV files contain ESXi passwords in plaintext.
-- Commission JSON contains host passwords in plaintext.
-- Logs and artifacts can contain hostnames, IP addresses, certificate data, storage identifiers, and detailed command output.
-- Restrict the run directory and ZIP bundle through NTFS permissions.
-- Remove or securely archive sensitive artifacts after troubleshooting.
-
-## Operational validation checklist
-
-### Before execution
-
-- [ ] PowerShell 7 is installed.
-- [ ] The session is running on Windows with WPF support.
-- [ ] `VCF.PowerCLI`, `ImportExcel`, and `Posh-SSH` are available.
-- [ ] TCP 443 and TCP 22 connectivity has been validated.
-- [ ] DNS and NTP values are correct.
-- [ ] Host credentials have the required permissions.
-- [ ] Target hosts are approved for remediation and reboot.
-- [ ] `Clean vSAN residue` is cleared unless destructive cleanup is authorized.
-
-### After execution
-
-- [ ] Every expected host appears in the report.
-- [ ] Failed checks were reviewed in the Details worksheet.
-- [ ] IPv6 artifacts were reviewed for any affected hosts.
-- [ ] SSH was disabled.
-- [ ] Reboot completion was confirmed.
-- [ ] Readiness was re-run after reboot.
-- [ ] Diagnostic ZIP was retained for failed runs.
-- [ ] Plaintext CSV and JSON files were protected or removed.
-
-## Release history
-
-### v1.7 Enhanced IPv6 Diagnostics
-
-- Requires verified persistent IPv6 disable state.
-- Adds PowerCLI and dual ESXCLI remediation paths.
-- Captures return codes and command output.
-- Adds per-host IPv6 evidence and structured exceptions.
-- Creates a consolidated diagnostic ZIP bundle.
-
-### v1.6
-
-- Corrected false vSAN ownership detection caused by blank ESXCLI objects.
-- Recognized eligible raw disks while ignoring expected system-disk ineligibility.
-- Preserved parallel processing, reporting, guarded cleanup, SSH shutdown, and reboot behavior.
-
-## Safety statement
-
-The utility performs active host remediation when enabled. Certificate regeneration, network changes, service changes, reboot, and storage cleanup can affect host availability. Residual-disk cleanup can permanently erase data. Validate the workflow in a controlled environment and follow organizational change-control and security requirements before production execution.
+- [Restart-VMHost (`-Force` and `-Evacuate` semantics)](https://developer.broadcom.com/powercli/latest/vmware.vimautomation.core/commands/restart-vmhost/)
+- [Get-VMHostService](https://developer.broadcom.com/powercli/latest/vmware.vimautomation.core/commands/get-vmhostservice/)
